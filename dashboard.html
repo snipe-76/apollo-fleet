@@ -198,7 +198,24 @@
       display:inline-flex; align-items:center; gap:9px; cursor:pointer;
       font-size:14px; user-select:none;
     }
-    .mi-toggle input, .mi-pick input{ accent-color:var(--amber); width:16px; height:16px; cursor:pointer; }
+    .mi-toggle input{
+      appearance:none; -webkit-appearance:none; flex:none; margin:0; cursor:pointer;
+      width:42px; height:24px; border-radius:12px; background:var(--line);
+      position:relative; transition:background .15s ease;
+    }
+    .mi-toggle input::after{
+      content:''; position:absolute; top:3px; left:3px; width:18px; height:18px;
+      border-radius:50%; background:var(--paper); transition:transform .15s ease;
+    }
+    .mi-toggle input:checked{ background:var(--amber); }
+    .mi-toggle input:checked::after{ transform:translateX(18px); }
+    .mi-toggle input:focus-visible{ outline:2px solid var(--steel); outline-offset:2px; }
+    .mi-block.mi-first{
+      border-top:none; border-bottom:1px solid var(--line);
+      padding:0 0 16px; margin-bottom:4px;
+    }
+    .mi-first .mi-rows{ max-height:400px; overflow-y:auto; padding-right:6px; }
+    .mi-pick input{ accent-color:var(--amber); width:16px; height:16px; cursor:pointer; }
     .mi-block{ width:100%; border-top:1px solid var(--line); padding-top:14px; }
     .mi-panel{ margin-top:14px; }
     .mi-panel .hint{ margin:0 0 14px; }
@@ -448,6 +465,7 @@
         This builds a single PDF with one page per selected vehicle. Starts pre-checked
         with everything marked Active.</div>
       <div class="mmr-panel" style="flex-direction:column; flex-wrap:nowrap; align-items:stretch;">
+        <div class="mi-block mi-first" id="batchMileage"></div>
         <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
           <div class="fld">
             <label for="batchMonth">Month</label>
@@ -464,6 +482,7 @@
           </div>
           <button id="batchBtn">Generate Batch PDF</button>
         </div>
+        <div id="batchStatus"></div>
 
         <div class="roster-bar" style="margin-top:18px;">
           <button class="mini-btn" id="batchAll">Select all</button>
@@ -472,8 +491,6 @@
           <span class="roster-count" id="batchCount">&mdash;</span>
         </div>
         <div class="veh-list" id="batchList"><div class="loading">Loading vehicles&hellip;</div></div>
-        <div class="mi-block" id="batchMileage" style="margin-top:18px;"></div>
-        <div id="batchStatus" style="margin-top:14px;"></div>
       </div>
     </div>
 
@@ -630,7 +647,7 @@
         }
         if (vehicles.length === 0) {
           rowsEl.insertAdjacentHTML('beforeend', '<div class="hint" style="margin:0;">' +
-            (opts.pick ? 'Select vehicles above first.' : 'Pick a vehicle first.') + '</div>');
+            (opts.pick ? 'Select vehicles below first.' : 'Pick a vehicle first.') + '</div>');
         }
         vehicles.forEach(function(v){
           const st = state[v] = state[v] || { on: false, value: '' };
