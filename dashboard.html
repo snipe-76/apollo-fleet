@@ -193,6 +193,35 @@
     #mmrStatus.err, #batchStatus.err{ color:var(--repair); }
     #mmrStatus.ok, #batchStatus.ok{ color:var(--maint); }
 
+    /* Latest-mileage entry (MMR screen) */
+    .mi-toggle{
+      display:inline-flex; align-items:center; gap:9px; cursor:pointer;
+      font-size:14px; user-select:none;
+    }
+    .mi-toggle input, .mi-pick input{ accent-color:var(--amber); width:16px; height:16px; cursor:pointer; }
+    .mi-block{ width:100%; border-top:1px solid var(--line); padding-top:14px; }
+    .mi-panel{ margin-top:14px; }
+    .mi-panel .hint{ margin:0 0 14px; }
+    .mi-top{ display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+    .fld .mi-name{ width:210px; max-width:100%; }
+    .fld input[type=date]{ color-scheme:dark; }
+    .mi-rows{ display:flex; flex-direction:column; gap:8px; }
+    .mi-row{
+      background:var(--panel-2); border:1px solid var(--line); border-radius:9px;
+      padding:10px 13px; display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap;
+    }
+    .mi-row.on{ border-color:var(--amber); }
+    .mi-pick{ display:flex; align-items:center; gap:10px; cursor:pointer; min-width:120px; }
+    .mi-row .n{ font-family:'IBM Plex Mono',monospace; font-weight:600; font-size:14px; }
+    .mi-row .file{ font-size:12.5px; color:var(--fog); min-width:215px; }
+    .mi-row .mi-val{
+      background:var(--ink); color:var(--paper); border:1.5px solid var(--line);
+      border-radius:7px; padding:9px 10px; width:140px;
+      font-family:'IBM Plex Mono',monospace; font-size:13px;
+    }
+    .mi-row .warn{ width:100%; font-size:12.5px; color:var(--amber); }
+    .mi-row .warn:empty{ display:none; }
+
     /* Vehicle detail */
     .veh-banner{
       background:var(--panel-2); border:1px solid var(--line);
@@ -245,6 +274,7 @@
       border-radius:5px; text-align:center;
     }
     .tag.repair{ background:rgba(224,103,77,.16); color:var(--repair); }
+    .tag.mileage{ background:rgba(111,168,220,.16); color:var(--steel); }
     .tag.maint{ background:rgba(63,196,139,.16); color:var(--maint); }
     .log-main .item{ font-weight:600; font-size:14px; }
     .log-main .desc{ font-size:13px; color:var(--fog); margin-top:2px; }
@@ -409,6 +439,7 @@
           <input type="number" id="mmrYear" value="2026">
         </div>
         <button id="mmrBtn">Generate MMR PDF</button>
+        <div class="mi-block" id="mmrMileage"></div>
         <div id="mmrStatus"></div>
       </div>
 
@@ -416,7 +447,7 @@
       <div class="hint">FedEx requires one record per vehicle each month, even with no work done.
         This builds a single PDF with one page per selected vehicle. Starts pre-checked
         with everything marked Active.</div>
-      <div class="mmr-panel" style="flex-direction:column; align-items:stretch;">
+      <div class="mmr-panel" style="flex-direction:column; flex-wrap:nowrap; align-items:stretch;">
         <div style="display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap;">
           <div class="fld">
             <label for="batchMonth">Month</label>
@@ -441,7 +472,8 @@
           <span class="roster-count" id="batchCount">&mdash;</span>
         </div>
         <div class="veh-list" id="batchList"><div class="loading">Loading vehicles&hellip;</div></div>
-        <div id="batchStatus"></div>
+        <div class="mi-block" id="batchMileage" style="margin-top:18px;"></div>
+        <div id="batchStatus" style="margin-top:14px;"></div>
       </div>
     </div>
 
@@ -519,6 +551,212 @@
     });
     document.getElementById('backBtn').addEventListener('click', () => showScreen('fleet'));
 
+    const mmrVehicleSelect = document.getElementById('mmrVehicle');
+
+    // ---- latest mileage entry (MMR screen, single and batch) ----
+    // For vehicles that ran but had no shop work. Readings are saved to the
+    // Maintenance Log as "Mileage Update" lines and printed on the form.
+    let mileageOnFile = {};      // vehicle -> { mileage, asOf: 'yyyy-mm-dd' }
+    let mileageLoadError = '';
+
+    function todayStr(){
+      const d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+        '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function usDate(ymd){
+      const p = ymd.split('-');
+      return p[1] + '/' + p[2] + '/' + p[0];
+    }
+
+    // opts.pick: true  -> list the vehicles, each with its own checkbox (batch)
+    //            false -> one vehicle, box opens straight away (single)
+    function createMileageEntry(rootId, opts){
+      const root = document.getElementById(rootId);
+      const state = {};          // vehicle -> { on, value }, kept across redraws
+      root.innerHTML =
+        '<label class="mi-toggle"><input type="checkbox" class="mi-on"> Enter latest mileage</label>' +
+        '<div class="mi-panel" style="display:none;">' +
+          '<div class="hint">' + (opts.pick
+            ? 'Check each vehicle you have a new odometer reading for. The rest use the mileage on file. '
+            : 'Use this when the vehicle ran but had no shop work. ') +
+            'Readings are saved to the Maintenance Log and do not count as maintenance.</div>' +
+          '<div class="mi-top">' +
+            '<div class="fld"><label for="' + rootId + 'Name">Entered by (required)</label>' +
+              '<input type="text" class="mi-name" id="' + rootId + 'Name" maxlength="60" placeholder="Your name"></div>' +
+            '<div class="fld"><label for="' + rootId + 'Date">Date of reading</label>' +
+              '<input type="date" class="mi-date" id="' + rootId + 'Date"></div>' +
+          '</div>' +
+          '<div class="mi-rows"></div>' +
+        '</div>';
+      const toggle = root.querySelector('.mi-on');
+      const panel = root.querySelector('.mi-panel');
+      const rowsEl = root.querySelector('.mi-rows');
+      const nameEl = root.querySelector('.mi-name');
+      const dateEl = root.querySelector('.mi-date');
+      dateEl.value = dateEl.max = todayStr();
+
+      function parse(value){
+        const s = String(value).replace(/[,\s]/g, '');
+        return /^\d{1,6}$/.test(s) && Number(s) > 0 ? Number(s) : null;
+      }
+
+      function warning(vehicle, value){
+        if (String(value).trim() === '') return '';
+        const miles = parse(value);
+        if (miles === null) return 'Enter a whole number, up to 999,999.';
+        const f = mileageOnFile[vehicle];
+        if (!f || f.mileage === null || !dateEl.value) return '';
+        const days = Math.round((new Date(dateEl.value) - new Date(f.asOf)) / 86400000);
+        if (days < 0) {
+          return miles > f.mileage
+            ? 'Higher than the ' + num(f.mileage) + ' recorded later, on ' + usDate(f.asOf) + '.' : '';
+        }
+        if (miles < f.mileage) return 'Lower than the ' + num(f.mileage) + ' on file.';
+        // Roughly 300 miles a day plus some slack; past that it's likely a typo
+        if (miles - f.mileage > 300 * days + 1000) {
+          return num(miles - f.mileage) + ' miles more than the reading from ' + usDate(f.asOf) + '. Check for a typo.';
+        }
+        return '';
+      }
+
+      function refresh(){
+        if (!toggle.checked) return;
+        const vehicles = opts.vehicles();
+        rowsEl.innerHTML = '';
+        if (mileageLoadError) {
+          rowsEl.innerHTML = '<div class="notice" style="margin:0;">Could not load the mileage on file: ' +
+            esc(mileageLoadError) + '</div>';
+        }
+        if (vehicles.length === 0) {
+          rowsEl.insertAdjacentHTML('beforeend', '<div class="hint" style="margin:0;">' +
+            (opts.pick ? 'Select vehicles above first.' : 'Pick a vehicle first.') + '</div>');
+        }
+        vehicles.forEach(function(v){
+          const st = state[v] = state[v] || { on: false, value: '' };
+          const f = mileageOnFile[v];
+          const row = document.createElement('div');
+          row.className = 'mi-row';
+          row.dataset.vehicle = v;
+          row.innerHTML =
+            (opts.pick
+              ? '<label class="mi-pick"><input type="checkbox" class="mi-cb"><span class="n">#' + esc(v) + '</span></label>'
+              : '<span class="n">#' + esc(v) + '</span>') +
+            '<span class="file">' + (f && f.mileage !== null
+              ? 'On file: ' + num(f.mileage) + ' (' + usDate(f.asOf) + ')' : 'No mileage on file') + '</span>' +
+            '<input type="text" inputmode="numeric" class="mi-val" placeholder="New mileage" ' +
+              'aria-label="New mileage for vehicle ' + esc(v) + '">' +
+            '<div class="warn"></div>';
+          const cb = row.querySelector('.mi-cb');
+          const input = row.querySelector('.mi-val');
+          const warn = row.querySelector('.warn');
+          input.value = st.value;
+          if (cb) cb.checked = st.on;
+          const sync = function(){
+            const open = !opts.pick || st.on;
+            row.classList.toggle('on', open);
+            input.style.display = open ? '' : 'none';
+            warn.textContent = open ? warning(v, st.value) : '';
+          };
+          if (cb) cb.addEventListener('change', function(){
+            st.on = cb.checked; sync();
+            if (st.on) input.focus();
+          });
+          input.addEventListener('input', function(){ st.value = input.value; sync(); });
+          sync();
+          rowsEl.appendChild(row);
+        });
+      }
+
+      toggle.addEventListener('change', function(){
+        panel.style.display = toggle.checked ? '' : 'none';
+        refresh();
+      });
+      dateEl.addEventListener('change', refresh);
+
+      return {
+        refresh: refresh,
+        // null when the option is off. Throws with a plain message if something is
+        // missing. Returns { cancelled: true } if the person backs out of a warning.
+        collect: function(){
+          if (!toggle.checked) return null;
+          const chosen = opts.vehicles().filter(function(v){ return !opts.pick || (state[v] && state[v].on); });
+          if (chosen.length === 0) {
+            throw new Error('Check at least one vehicle to enter mileage for, or turn off "Enter latest mileage".');
+          }
+          if (!nameEl.value.trim()) { nameEl.focus(); throw new Error('Enter your name in "Entered by".'); }
+          if (!dateEl.value) throw new Error('Enter the date of the reading.');
+          if (dateEl.value > todayStr()) throw new Error('The date of the reading is in the future.');
+          const readings = {}, warnings = [];
+          chosen.forEach(function(v){
+            const value = state[v] ? state[v].value : '';
+            const miles = parse(value);
+            if (miles === null) throw new Error('Enter a valid mileage for vehicle ' + v + '.');
+            readings[v] = miles;
+            const w = warning(v, value);
+            if (w) warnings.push('#' + v + ' - ' + num(miles) + ': ' + w);
+          });
+          if (warnings.length && !window.confirm('Please double-check:\n\n' + warnings.join('\n') +
+              '\n\nUse these numbers anyway?')) {
+            return { cancelled: true };
+          }
+          return { readings: readings, date: dateEl.value, name: nameEl.value.trim() };
+        },
+        reset: function(){
+          Object.keys(state).forEach(function(v){ delete state[v]; });
+          toggle.checked = false;
+          panel.style.display = 'none';
+        }
+      };
+    }
+
+    const mmrMileage = createMileageEntry('mmrMileage', {
+      pick: false,
+      vehicles: function(){ return mmrVehicleSelect.value ? [mmrVehicleSelect.value] : []; }
+    });
+    const batchMileage = createMileageEntry('batchMileage', {
+      pick: true,
+      vehicles: function(){
+        return Array.from(document.querySelectorAll('.batch-cb:checked')).map(function(cb){ return cb.value; });
+      }
+    });
+    mmrVehicleSelect.addEventListener('change', mmrMileage.refresh);
+
+    function loadMileages(){
+      return api({ action: 'mileages' }).then(function(list){
+        mileageOnFile = {};
+        list.forEach(function(m){ mileageOnFile[String(m.vehicle)] = m; });
+        mileageLoadError = '';
+      }).catch(function(err){
+        mileageLoadError = /unknown action/i.test(err.message)
+          ? 'the Google Apps Script needs to be updated first.' : err.message;
+      }).then(function(){ mmrMileage.refresh(); batchMileage.refresh(); });
+    }
+    loadMileages();
+
+    // Saves the readings and returns a short note for the status line.
+    async function saveMileage(entry, pin){
+      const res = await api({
+        action: 'savemileage', pin: pin, date: entry.date, enteredBy: entry.name,
+        readings: Object.keys(entry.readings).map(function(v){ return v + ':' + entry.readings[v]; }).join(',')
+      });
+      return res.saved + ' mileage update(s) saved' +
+        (res.skipped ? ', ' + res.skipped + ' already on file' : '') + '. ';
+    }
+
+    // The form always shows the number just entered for that vehicle.
+    function applyMileage(data, entry){
+      if (entry && entry.readings[data.vehicle] !== undefined) {
+        data.mileage = String(entry.readings[data.vehicle]);
+      }
+    }
+
+    function refreshAfterMileage(){
+      loadMileages();
+      loadReport();
+      api({ action: 'cpm' }).then(renderOffenders).catch(function(){});
+    }
+
     // ---- vehicle roster (drives both the batch picker and the Vehicles screen) ----
     let roster = [];
 
@@ -574,6 +812,7 @@
     function updateBatchCount(){
       const n = document.querySelectorAll('.batch-cb:checked').length;
       document.getElementById('batchCount').textContent = n + ' selected';
+      batchMileage.refresh();
     }
 
     document.getElementById('batchAll').addEventListener('click', function(){
@@ -659,7 +898,6 @@
     }
 
     // ---- vehicle dropdown (MMR screen) ----
-    const mmrVehicleSelect = document.getElementById('mmrVehicle');
     api({ action: 'vehicles' }).then(function(vehicles){
       vehicles.forEach(v => {
         const o = document.createElement('option');
@@ -762,6 +1000,11 @@
         return;
       }
 
+      let entry;
+      try { entry = batchMileage.collect(); }
+      catch (err) { statusEl.className = 'err'; statusEl.textContent = err.message; return; }
+      if (entry && entry.cancelled) return;
+
       const pin = window.prompt('Station PIN:');
       if (!pin) return;
 
@@ -769,7 +1012,12 @@
       statusEl.className = '';
       statusEl.textContent = 'Fetching data\u2026';
 
+      let savedNote = '';
       try {
+        if (entry) {
+          statusEl.textContent = 'Saving mileage\u2026';
+          savedNote = await saveMileage(entry, pin);
+        }
         const all = await api({ action: 'mmrdata', month: month, year: year,
                                 vehicles: selected.join(','), pin: pin });
         const master = await PDFLib.PDFDocument.create();
@@ -779,6 +1027,7 @@
         for (let i = 0; i < all.length; i++) {
           statusEl.textContent = 'Building page ' + (i + 1) + ' of ' + all.length + '\u2026';
           if (all[i].entries.length > 0) withWork++;
+          applyMileage(all[i], entry);
           const r = await buildOnePage(all[i], master);
           if (r.note) notes.push(r.note);
         }
@@ -788,11 +1037,14 @@
 
         statusEl.className = 'ok';
         statusEl.textContent = all.length + ' vehicle(s), ' + withWork +
-          ' with work logged. ' + (notes.join(' ') || 'Downloaded.');
+          ' with work logged. ' + savedNote + (notes.join(' ') || 'Downloaded.');
+        if (entry) batchMileage.reset();
       } catch (err) {
         statusEl.className = 'err';
-        statusEl.textContent = 'Error: ' + err.message;
+        statusEl.textContent = 'Error: ' + err.message +
+          (savedNote ? ' (' + savedNote.trim() + ' It is safe to try again.)' : '');
       }
+      if (savedNote) refreshAfterMileage();
       btn.disabled = false;
     });
 
@@ -879,7 +1131,8 @@
       { key: 'costPerMile',   label: 'Cost / Mile',    num: true  }
     ];
 
-    api({ action: 'activereport' }).then(function(data){
+    function loadReport(){
+    return api({ action: 'activereport' }).then(function(data){
       reportRows = data.vehicles || [];
       const notice = document.getElementById('reportNotice');
       if (data.missingColumns && data.missingColumns.length) {
@@ -893,6 +1146,8 @@
       document.getElementById('reportWrap').innerHTML =
         '<div class="empty">Could not load report: ' + esc(err.message) + '</div>';
     });
+    }
+    loadReport();
 
     function renderReport(){
       const wrap = document.getElementById('reportWrap');
@@ -1032,7 +1287,8 @@
         return;
       }
       list.innerHTML = rows.slice().reverse().map(function(r){
-        const tagClass = r.category === 'Repair' ? 'repair' : 'maint';
+        const tagClass = r.category === 'Repair' ? 'repair' :
+          r.category === 'Mileage Update' ? 'mileage' : 'maint';
         return '<div class="log-row">' +
           '<div class="tag ' + tagClass + '">' + esc(r.category) + '</div>' +
           '<div class="log-main"><div class="item">' + esc(r.item) +
@@ -1061,6 +1317,11 @@
         return;
       }
 
+      let entry;
+      try { entry = mmrMileage.collect(); }
+      catch (err) { statusEl.className = 'err'; statusEl.textContent = err.message; return; }
+      if (entry && entry.cancelled) return;
+
       const pin = window.prompt('Station PIN:');
       if (!pin) return;
 
@@ -1068,21 +1329,27 @@
       statusEl.className = '';
       statusEl.textContent = 'Generating\u2026';
 
+      let savedNote = '';
       try {
+        if (entry) savedNote = await saveMileage(entry, pin);
         const all = await api({ action: 'mmrdata', vehicles: vehicle,
                                 month: month, year: year, pin: pin });
         const data = all[0];
+        applyMileage(data, entry);
         const built = await buildOnePage(data, null);
         const bytes = await built.doc.save();
         saveAndDownload(bytes, 'MMR_' + vehicle + '_' + month + year + '.pdf');
 
         statusEl.className = 'ok';
-        statusEl.textContent = data.entries.length + ' event(s) found. ' +
+        statusEl.textContent = data.entries.length + ' event(s) found. ' + savedNote +
           (built.note || 'Downloaded.');
+        if (entry) mmrMileage.reset();
       } catch (err) {
         statusEl.className = 'err';
-        statusEl.textContent = 'Error: ' + err.message;
+        statusEl.textContent = 'Error: ' + err.message +
+          (savedNote ? ' (' + savedNote.trim() + ' It is safe to try again.)' : '');
       }
+      if (savedNote) refreshAfterMileage();
       btn.disabled = false;
     });
   </script>
